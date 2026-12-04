@@ -95,6 +95,7 @@ sdist.include = [
   "/cpp/**/*.h",
   "/include/**/*",
   "/python/xgrammar/**/*.py",
+  "/python/xgrammar/dlm/**/*",
   "/python/xgrammar/_version.py",
   "/python/xgrammar/py.typed",
 
