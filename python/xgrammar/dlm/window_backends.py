@@ -2,6 +2,8 @@
 
 from importlib import import_module
 
+__all__ = ["resolve"]
+
 _WINDOW_BACKENDS = {
     ("sglang", "llada2_moe"): "xgrammar.dlm.adapters.sglang.window",
     ("vllm", "diffusion_gemma"): "xgrammar.dlm.adapters.vllm.window",

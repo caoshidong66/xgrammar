@@ -26,7 +26,7 @@ struct TokenGroups {
       for (size_t word = 0; word < bits.size(); ++word) {
         auto remaining = bits[word];
         while (remaining) {
-          U bit = U(__builtin_ctzll(remaining));
+          const U bit = fa_decode::choice_frontier::LeastBit(remaining);
           tokens[count++] = U(word * 64) + bit;
           remaining &= remaining - 1;
         }

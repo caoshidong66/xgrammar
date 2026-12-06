@@ -371,7 +371,8 @@ Blob dump_packed_members(const Window& w, const int64_t* model_ids, size_t count
   b.b.resize(offset + size * 16);
   uint8_t* dst = b.b.data() + offset;
   auto put64 = [&](uint64_t value) {
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     value = __builtin_bswap64(value);
 #endif
     std::memcpy(dst, &value, sizeof(value));

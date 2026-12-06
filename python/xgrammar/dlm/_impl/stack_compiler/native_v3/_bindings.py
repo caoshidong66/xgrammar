@@ -4,17 +4,22 @@ import ctypes as C
 import os
 from pathlib import Path
 
+from ...._native_library import library_dirs
+
 _native_dir = Path(__file__).parent
-_installed = sorted(_native_dir.glob("_stack_native*.so")) + sorted(
-    _native_dir.glob("_stack_native*.pyd")
+_installed = (
+    binary
+    for directory in library_dirs(__package__, __file__)
+    for pattern in ("_stack_native*.so", "_stack_native*.pyd")
+    for binary in sorted(directory.glob(pattern))
 )
 _env_library = os.environ.get("NS_NATIVE_LIBRARY")
-_default_library = _installed[0] if _installed else _native_dir / "libstack_native.so"
+_default_library = next(_installed, _native_dir / "libstack_native.so")
 if _env_library is None and not _default_library.exists():
     raise RuntimeError(
         f"XGrammar DLM native stack library not found at {_default_library}. "
-        "Rebuild XGrammar with XGRAMMAR_BUILD_DLM=1 (or -DXGRAMMAR_BUILD_DLM=ON) "
-        "to enable xgrammar.dlm."
+        "Build xgrammar from source with -Ccmake.define.XGRAMMAR_BUILD_DLM=ON "
+        "(or XGRAMMAR_BUILD_DLM=1)."
     )
 library = C.CDLL(_env_library if _env_library is not None else str(_default_library))
 P, U, Z = C.c_void_p, C.c_uint32, C.c_size_t

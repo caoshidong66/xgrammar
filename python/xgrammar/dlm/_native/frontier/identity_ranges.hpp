@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "choice_frontier_core.hpp"
+
 namespace fa_decode::planner {
 // Allocation-free identity intersection in cell-rank coordinates. A bit
 // absent from BOTH sets creates no rank gap; their symmetric difference does.
@@ -14,15 +16,15 @@ bool EmitIdentityWordRanges(
 ) {
   auto both = source & target;
   while (both) {
-    const auto bit = static_cast<unsigned>(__builtin_ctzll(both));
+    const auto bit = choice_frontier::LeastBit(both);
     const auto lower = (UINT64_C(1) << bit) - 1;
     const auto boundary = (source ^ target) & ~lower;
     const auto limit = boundary ? (boundary & (~boundary + 1)) - 1 : UINT64_MAX;
     const auto run = both & limit;
     if (!emit(
-            source_base + __builtin_popcountll(source & lower),
-            target_base + __builtin_popcountll(target & lower),
-            static_cast<std::uint32_t>(__builtin_popcountll(run))
+            source_base + choice_frontier::CountBits(source & lower),
+            target_base + choice_frontier::CountBits(target & lower),
+            choice_frontier::CountBits(run)
         ))
       return false;
     both &= ~run;

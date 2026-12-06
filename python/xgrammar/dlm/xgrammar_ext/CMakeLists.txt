@@ -20,4 +20,8 @@ set_target_properties(
              OUTPUT_NAME "_parameters"
              SUFFIX ".so"
 )
-install(TARGETS xgrammar_dlm_parameters LIBRARY DESTINATION dlm/xgrammar_ext)
+install(
+  TARGETS xgrammar_dlm_parameters
+  LIBRARY DESTINATION dlm/xgrammar_ext
+  RUNTIME DESTINATION dlm/xgrammar_ext
+)

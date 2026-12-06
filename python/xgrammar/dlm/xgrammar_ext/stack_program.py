@@ -2,20 +2,23 @@
 
 from collections import deque
 from functools import lru_cache
-from pathlib import Path
 from struct import iter_unpack
 
 from .._impl.dconstrain._core.grammars.json.actions import ChoiceOp, ChoiceSpec
+from .._native_library import library_dirs
 
 
 @lru_cache(maxsize=1)
 def _module():
-    lib_path = Path(__file__).with_name("_parameters.so")
-    if not lib_path.exists():
+    for directory in library_dirs(__package__, __file__):
+        lib_path = directory / "_parameters.so"
+        if lib_path.exists():
+            break
+    else:
         raise RuntimeError(
             f"XGrammar DLM native extension not found at {lib_path}. "
-            "Rebuild XGrammar with XGRAMMAR_BUILD_DLM=1 (or -DXGRAMMAR_BUILD_DLM=ON) "
-            "to enable xgrammar.dlm."
+            "Build xgrammar from source with -Ccmake.define.XGRAMMAR_BUILD_DLM=ON "
+            "(or XGRAMMAR_BUILD_DLM=1)."
         )
     import tvm_ffi
 
