@@ -1,5 +1,7 @@
 """Physical Kimi control tokens and the shared JSON argument profile."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
