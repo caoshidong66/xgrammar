@@ -1,5 +1,6 @@
 """Max-plus, Boolean and log-sum-exp on a single native stack window."""
 
+import numpy as np
 import torch
 
 from .algorithm import confidence_mask
@@ -22,10 +23,16 @@ class CpuMap:
         self.device = torch.device("cpu")
         self.length, self.cells, self.groups = graph.horizon, graph.cells, members.groups
         self.vocabulary_size = vocab_size
-        self.src, self.group, self.dst = torch.tensor(graph.edges, dtype=torch.long).T
-        self.terminals = torch.tensor(graph.terminal, dtype=torch.long)
-        self.member_tokens = torch.tensor(members.tokens, dtype=torch.long)
-        self.member_groups = torch.tensor(members.owners, dtype=torch.long)
+        self.src, self.group, self.dst = torch.tensor(
+            np.asarray(graph.edges, dtype=np.int64), dtype=torch.long
+        ).T
+        self.terminals = torch.tensor(np.asarray(graph.terminal, dtype=np.int64), dtype=torch.long)
+        self.member_tokens = torch.tensor(
+            np.asarray(members.tokens, dtype=np.int64), dtype=torch.long
+        )
+        self.member_groups = torch.tensor(
+            np.asarray(members.owners, dtype=np.int64), dtype=torch.long
+        )
         if reserved:
             allowed = ~torch.isin(self.member_tokens, torch.tensor(reserved))
             self.member_tokens = self.member_tokens[allowed]
