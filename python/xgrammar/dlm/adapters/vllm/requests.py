@@ -5,6 +5,27 @@ import json
 REQUEST_KEY = "xgrammar_dlm"
 
 
+def thinking_header(tokenizer):
+    return tuple(tokenizer.encode("<|turn>system\n<|think|>", add_special_tokens=False))
+
+
+def thinking_enabled(prompt, override, bos_token_id, header):
+    if override is None:
+        offset = int(bool(prompt) and prompt[0] == bos_token_id)
+        return tuple(prompt[offset : offset + len(header)]) == header
+    if type(override) is not bool:
+        raise ValueError("enable_thinking must be a boolean")
+    return override
+
+
+def require_retention_tool(protocol, order, thinking):
+    if protocol != "gemma" or order != "schema" or thinking:
+        raise ValueError(
+            "DiffusionGemmaMaxLegalCommitWorker requires a non-thinking "
+            "Gemma tool call with schema property order"
+        )
+
+
 def build_extra_args(
     schema,
     *,

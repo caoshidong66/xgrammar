@@ -4,7 +4,8 @@ import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -18,6 +19,73 @@ def test_window_backends_resolve_returns_none_for_ar_models():
     assert resolve("sglang", "llama") is None
     assert resolve("vllm", "qwen2") is None
     assert resolve("unknown_engine", "llada2_moe") is None
+
+
+@pytest.mark.parametrize("observed", [False, True], ids=["vllm-0.28", "vllm-native-observations"])
+def test_vllm_window_sampler_contract(observed):
+    import torch
+
+    from xgrammar.dlm.adapters.vllm.diffusion_gemma import DiffusionGemmaWindow
+
+    canvas = torch.zeros((1, 3), dtype=torch.long)
+    states = SimpleNamespace(
+        canvas=canvas,
+        argmax_canvas=canvas.clone(),
+        step=torch.tensor([1]),
+        is_encoder_phase=torch.tensor([False]),
+        stability_threshold=2,
+        max_denoising_steps=4,
+    )
+    sampler = SimpleNamespace(
+        diffusion_states=states,
+        canvas_length=3,
+        vocab_size=4,
+        req_states=SimpleNamespace(draft_tokens=canvas.clone()),
+    )
+    pending = {0: object()}
+    if observed:
+        sampler.discard_window_logprobs = lambda slot: pending.pop(slot, None)
+    else:
+        sampler._pending_logprobs = pending
+    pieces = []
+    tokenizer = Mock(pad_token_id=None, bos_token_id=None, unk_token_id=None)
+
+    def encode(piece, **kwargs):
+        pieces.append(piece)
+        return [len(pieces) - 1]
+
+    tokenizer.encode.side_effect = encode
+    tokenizer.convert_ids_to_tokens.side_effect = pieces.__getitem__
+    window = DiffusionGemmaWindow.from_sampler(tokenizer, sampler, "fast_map")
+    window.discard_logprobs(0)
+    assert not pending
+
+    slots = torch.tensor([0])
+    batch = SimpleNamespace(num_reqs=1, has_structured_output_reqs=False)
+    with patch.object(window, "plan_tile") as plan_tile:
+        window.plan(slots, batch, False if observed else -1)
+        assert plan_tile.call_args.kwargs["can_defer_thought"]
+        window.plan(slots, batch, True if observed else 0)
+        assert not plan_tile.call_args.kwargs["can_defer_thought"]
+
+    plan = Mock(slots=[0], mode="proposal", needs_proposal=True)
+    tail = (slots, slots, torch.tensor([2]), canvas.clone(), slots.clone(), [2], [0])
+    if observed:
+        logits = torch.arange(8.0).reshape(2, 4)
+        proposed, noise = canvas[:, :2], torch.tensor([[2, 3]])
+        accepted = torch.tensor([[True, False]])
+        window.publish(plan, logits, torch.tensor([2.0]), proposed, (noise, accepted), *tail)
+        scores, log_probs, tokens, renoise, mask, denoise, converged = plan.finish.call_args.args[0]
+        torch.testing.assert_close(scores, logits.reshape(1, 2, 4) / 2)
+        torch.testing.assert_close(log_probs, scores.log_softmax(-1))
+        assert tokens is proposed and renoise is noise and mask is accepted
+        assert denoise.tolist() == [True] and converged.tolist() == [False]
+        assert plan.finish.call_args.args[4].shape == (1, 2)
+    else:
+        scores = object()
+        assert window.publish(plan, scores, *tail) is plan.finish.return_value
+        assert plan.finish.call_args.args[0] is scores
+        assert plan.finish.call_args.args[4] is canvas
 
 
 @pytest.mark.parametrize(

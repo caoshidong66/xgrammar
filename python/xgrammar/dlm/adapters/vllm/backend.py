@@ -18,7 +18,7 @@ class DiffusionGemmaWindowBackend:
 
             from .diffusion_gemma import DiffusionGemmaWindow
 
-            sampler.window = DiffusionGemmaWindow(
+            sampler.window = DiffusionGemmaWindow.from_sampler(
                 cached_tokenizer_from_config(self.model_config), sampler, self.algorithm
             )
         return sampler.window.admit(slot, data, sampler.req_states.max_model_len, add_native)

@@ -21,7 +21,7 @@ from ...decoder import BlockDecoder
 from ...runtime import SamplingRound
 from ...thinking_decoder import ThinkingDecoder
 from .native_sampling import observed_step, sampler_call
-from .requests import REQUEST_KEY
+from .requests import REQUEST_KEY, require_retention_tool, thinking_enabled, thinking_header
 
 
 @dataclass
@@ -33,6 +33,7 @@ class _Request:
     device_final: object = None
     retention: object = None
     block_width: int = 0
+    step_limit: int | None = None
     thought_rounds: int | None = 0
     committed_windows: int = 0
     emitted_windows: int = 0
@@ -83,7 +84,7 @@ class _Request:
             and not self.decoder.complete
             and self.remaining > 0
             and self.thought_rounds is not None
-            and self.thought_rounds + 1 < first_possible
+            and self.thought_rounds + 1 < min(first_possible, self.step_limit or first_possible)
         )
 
 
@@ -121,6 +122,8 @@ def _copy_draft(canvas, draft, slot, width):
 class DiffusionGemmaWindowPolicy:
     """Model-side adapter. The native sampler owns the forward, RNG and its physical buffers."""
 
+    per_request_canvas = False
+
     def __init__(self, tokenizer, *, width, vocab_size, discard_logprobs, sampler="fast_map"):
         self.tokenizer = tokenizer
         self.width = width
@@ -146,9 +149,7 @@ class DiffusionGemmaWindowPolicy:
             if len(ids) != 1 or tokenizer.convert_ids_to_tokens(ids[0]) != name:
                 raise ValueError(f"DiffusionGemma requires physical marker {name!r}")
             self.markers[name] = ids[0]
-        self.thinking_prompt = tuple(
-            tokenizer.encode("<|turn>system\n<|think|>", add_special_tokens=False)
-        )
+        self.thinking_prompt = thinking_header(tokenizer)
         self.by_slot = {}
         self.slots = {}
         self._device_resources = DeviceResources()
@@ -255,22 +256,14 @@ class DiffusionGemmaWindowPolicy:
         if not stops or any(type(t) is not int or not 0 <= t < self.vocab_size for t in stops):
             raise ValueError("the Gemma request requires at least one valid token stop")
         prompt = data.prompt_token_ids
-        if enable_thinking is None:
-            offset = int(bool(prompt) and prompt[0] == self.tokenizer.bos_token_id)
-            header = self.thinking_prompt
-            enable_thinking = tuple(prompt[offset : offset + len(header)]) == header
-        elif type(enable_thinking) is not bool:
-            raise ValueError("enable_thinking must be a boolean")
+        enable_thinking = thinking_enabled(
+            prompt, enable_thinking, self.tokenizer.bos_token_id, self.thinking_prompt
+        )
         thinking = "gemma" if enable_thinking else None
-        if self.constraint_sampler == "fast_max_legal_commit" and (
-            thinking
-            or property_order != "schema"
-            or protocol != "gemma"
-            or not self.supports_retention
-        ):
-            raise ValueError(
-                "Gemma maximum-retention currently requires the pinned ordinary schema-order tool path"
-            )
+        if self.constraint_sampler == "fast_max_legal_commit":
+            require_retention_tool(protocol, property_order, thinking)
+            if not self.supports_retention:
+                raise ValueError("This Gemma sampler cannot expose native retention proposals")
         compiler = self.compiler(property_order, tuple(sorted(stops)))
         if protocol == "gemma":
             keys = MARKERS + CHANNEL_MARKERS if allow_empty_thought_header else MARKERS
@@ -307,9 +300,13 @@ class DiffusionGemmaWindowPolicy:
         if "request_tag" in spec and not isinstance(spec["request_tag"], str):
             raise ValueError("xgrammar_dlm request_tag must be a string")
         request = self._new_request(data, max_model_len=max_model_len, **spec)
+        width = self.width
+        if self.per_request_canvas:
+            request.step_limit = args.get("diffusion_max_steps")
+            width = args.get("diffusion_canvas_length") or width
         with ExitStack() as rollback:
             rollback.callback(request.decoder.close)
-            request.resume((data.prefill_token_ids or ())[len(data.prompt_token_ids) :], self.width)
+            request.resume((data.prefill_token_ids or ())[len(data.prompt_token_ids) :], width)
             result = add_native(slot, data)
             self.by_slot[slot] = request
             self.slots[data.req_id] = slot
@@ -637,16 +634,29 @@ class DiffusionGemmaWindowPolicy:
 
 
 class DiffusionGemmaWindow(DiffusionGemmaWindowPolicy):
-    def __init__(self, tokenizer, sampler, algorithm):
+
+    @classmethod
+    def from_sampler(cls, tokenizer, sampler, algorithm):
+        # The newer host exposes both a logprobs cleanup hook and native sampling observations.
+        discard = getattr(sampler, "discard_window_logprobs", None)
+        if discard is not None:
+            return _ObservedDiffusionGemmaWindow(tokenizer, sampler, algorithm, discard)
+        return cls(tokenizer, sampler, algorithm)
+
+    def __init__(self, tokenizer, sampler, algorithm, discard_logprobs=None):
         states = sampler.diffusion_states
+        if discard_logprobs is None:
+            pending = sampler._pending_logprobs
+
+            def discard_logprobs(slot):
+                pending.pop(slot, None)
+
         super().__init__(
             tokenizer,
             width=sampler.canvas_length,
             vocab_size=sampler.vocab_size,
             sampler=algorithm,
-            discard_logprobs=lambda slot, pending=sampler._pending_logprobs: pending.pop(
-                slot, None
-            ),
+            discard_logprobs=discard_logprobs,
         )
         self.supports_retention = True
         self.states = states
@@ -654,11 +664,14 @@ class DiffusionGemmaWindow(DiffusionGemmaWindowPolicy):
         self.copy_draft = partial(_copy_draft, states.canvas, sampler.req_states.draft_tokens)
 
     def plan(self, slots, batch, max_logprobs):
+        return self._plan(slots, batch, wants_logprobs=max_logprobs >= 0)
+
+    def _plan(self, slots, batch, wants_logprobs):
         return self.plan_tile(
             slots,
             first_possible=self.first_possible,
             can_defer_thought=(
-                batch.num_reqs == 1 and max_logprobs < 0 and not batch.has_structured_output_reqs
+                batch.num_reqs == 1 and not wants_logprobs and not batch.has_structured_output_reqs
             ),
         )
 
@@ -673,6 +686,63 @@ class DiffusionGemmaWindow(DiffusionGemmaWindowPolicy):
             s.argmax_canvas,
             s.step,
             s.is_encoder_phase,
+            sampled,
+            counts,
+            self.copy_draft,
+            cpu_lengths,
+            cpu_rows,
+        )
+
+
+class _ObservedDiffusionGemmaWindow(DiffusionGemmaWindow):
+    per_request_canvas = True
+
+    def plan(self, slots, batch, wants_logprobs):
+        return self._plan(slots, batch, wants_logprobs)
+
+    def publish(
+        self,
+        plan,
+        logits,
+        temperature,
+        proposed,
+        observation,
+        slots,
+        rows,
+        lengths,
+        sampled,
+        counts,
+        cpu_lengths,
+        cpu_rows,
+    ):
+        """Use the host's sampled tokens, noise and acceptance mask for this tile."""
+        states = self.states
+        width = proposed.shape[1]
+        output = None
+        if plan.mode not in ("early_thought", "retire"):
+            scaled = logits.reshape(len(plan.slots), width, -1).float()
+            scaled = scaled / temperature[:, None, None].clamp_min(1e-10)
+            output = scaled
+            if plan.needs_proposal:
+                noise, accepted = observation
+                output = (
+                    scaled,
+                    scaled.log_softmax(-1),
+                    proposed,
+                    noise,
+                    accepted,
+                    states.step[slots] != 0,
+                    states.is_encoder_phase[slots],
+                )
+        return plan.finish(
+            output,
+            slots,
+            rows,
+            lengths,
+            states.canvas[:, :width],
+            states.argmax_canvas[:, :width],
+            states.step,
+            states.is_encoder_phase,
             sampled,
             counts,
             self.copy_draft,

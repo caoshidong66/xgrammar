@@ -22,7 +22,7 @@ class DiffusionGemmaWorker(Worker):
             return super().load_model(load_dummy_weights=load_dummy_weights)
         from vllm.platforms import current_platform
 
-        if not (current_platform.is_cuda() and config.use_v2_model_runner):
+        if not current_platform.is_cuda() or not getattr(config, "use_v2_model_runner", True):
             raise ValueError("DiffusionGemmaWorker requires CUDA and Model Runner V2")
         if config.structured_outputs_config.backend not in ("auto", "xgrammar"):
             raise ValueError(

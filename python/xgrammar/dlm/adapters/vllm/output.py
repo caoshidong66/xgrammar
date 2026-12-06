@@ -83,9 +83,12 @@ class DeviceFinalWindow:
 
 
 def check_output(output, checks):
+    indices = getattr(output, "req_id_to_index", None)
+    if indices is None:
+        indices = {rid: index for index, rid in enumerate(output.req_ids)}
     for rid, code, window, reserved in checks:
         _check_status(code.item())
-        ids = output.sampled_token_ids[output.req_id_to_index[rid]]
+        ids = output.sampled_token_ids[indices[rid]]
         if ids:
             window.verify(ids, reserved)
     return output
@@ -115,6 +118,9 @@ def _checked_class():
 
         def get_output(self):
             return check_output(self.result.get_output(), self.checks)
+
+        def get_kv_connector_output(self):
+            return self.result.get_kv_connector_output()
 
     return CheckedOutput
 
