@@ -2,11 +2,11 @@
 
 import ctypes as C
 
-from ...._native_library import require_stack_library
+from ...._native_library import open_stack_library, require_stack_library
 
 _library_path = require_stack_library()
 try:
-    library = C.CDLL(str(_library_path))
+    library = open_stack_library(_library_path)
 except OSError as exc:
     raise RuntimeError(
         f"Failed to load XGrammar DLM native stack library at {_library_path}: {exc}"

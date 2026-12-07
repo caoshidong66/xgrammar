@@ -1,8 +1,7 @@
 """Find CMake outputs installed alongside regular or editable Python sources."""
 
-import ctypes as C
 import os
-import sys
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
@@ -28,38 +27,12 @@ def library_dirs(package, module_file):
         yield installed
 
 
-def _is_explicit_path(spec):
-    return (
-        "/" in spec
-        or os.sep in spec
-        or (os.altsep is not None and os.altsep in spec)
-        or spec.startswith("~")
-    )
-
-
-def _search_library_env_dirs(soname):
-    if sys.platform == "win32":
-        var_names = ("PATH",)
-    elif sys.platform == "darwin":
-        var_names = ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH")
-    else:
-        var_names = ("LD_LIBRARY_PATH",)
-    for var in var_names:
-        for entry in os.environ.get(var, "").split(os.pathsep):
-            if not entry:
-                continue
-            candidate = Path(entry).expanduser() / soname
-            if candidate.is_file():
-                return Path(os.path.abspath(candidate))
-    return None
-
-
 def find_parameters_library():
     """Return the resolved _parameters.so Path, or None if not built."""
     for directory in library_dirs(_PARAMETERS_PACKAGE, _PARAMETERS_ANCHOR):
         candidate = directory / "_parameters.so"
         if candidate.is_file():
-            return Path(os.path.abspath(candidate))
+            return candidate
     return None
 
 
@@ -76,69 +49,55 @@ def require_parameters_library():
     )
 
 
+@lru_cache(maxsize=1)
+def open_stack_library(path):
+    """Reuse the system loader's handle if discovery already checked a bare name."""
+    from ctypes import CDLL
+
+    return CDLL(str(path))
+
+
 def find_stack_library():
-    """Return the resolved stack native library Path/soname, or None if missing/invalid."""
+    """Return a stack library path or an explicitly requested loader name."""
     env_library = os.environ.get("NS_NATIVE_LIBRARY")
     if env_library is not None:
         if not env_library:
             return None
-        if _is_explicit_path(env_library):
-            # Convert relative paths such as ./libfoo.so to absolute paths so
-            # Path->str never strips a leading "./" before dlopen on Linux.
-            candidate = Path(os.path.abspath(Path(env_library).expanduser()))
+        if os.path.dirname(env_library):
+            # Path("./lib.so") drops "./". An absolute path keeps dlopen in file-path mode.
+            candidate = Path(env_library).expanduser().absolute()
             return candidate if candidate.is_file() else None
-        env_match = _search_library_env_dirs(env_library)
-        if env_match is not None:
-            return env_match
+        candidate = Path(env_library)
         try:
-            C.CDLL(env_library)
+            open_stack_library(candidate)
         except OSError:
             return None
-        return env_library
+        return candidate
 
-    dirs = tuple(library_dirs(_STACK_PACKAGE, _STACK_ANCHOR))
-    # Prefer modern CMake outputs across all directories before falling back to
-    # legacy libstack_native.so so a stale file in the source tree cannot win.
-    for directory in dirs:
+    directories = tuple(library_dirs(_STACK_PACKAGE, _STACK_ANCHOR))
+    for directory in directories:
         for pattern in ("_stack_native*.so", "_stack_native*.pyd"):
             for binary in sorted(directory.glob(pattern)):
                 if binary.is_file():
-                    return Path(os.path.abspath(binary))
-    for directory in dirs:
+                    return binary
+    for directory in directories:
         legacy = directory / "libstack_native.so"
         if legacy.is_file():
-            return Path(os.path.abspath(legacy))
+            return legacy
     return None
 
 
 def require_stack_library():
-    """Return the resolved stack native library Path/soname, or raise RuntimeError."""
-    env_library = os.environ.get("NS_NATIVE_LIBRARY")
-    if env_library is not None:
-        if not env_library:
-            raise RuntimeError("NS_NATIVE_LIBRARY is set to an empty string.")
-        if _is_explicit_path(env_library):
-            candidate = Path(os.path.abspath(Path(env_library).expanduser()))
-            if not candidate.is_file():
-                raise RuntimeError(
-                    f"NS_NATIVE_LIBRARY points to a missing or non-file path: {env_library!r} "
-                    f"(resolved: {candidate})."
-                )
-            return candidate
-        env_match = _search_library_env_dirs(env_library)
-        if env_match is not None:
-            return env_match
-        try:
-            C.CDLL(env_library)
-        except OSError as exc:
-            raise RuntimeError(
-                f"NS_NATIVE_LIBRARY could not locate or load {env_library!r}: {exc}"
-            ) from exc
-        return env_library
-
+    """Return the selected stack library, or explain which lookup failed."""
     found = find_stack_library()
     if found is not None:
         return found
+    env_library = os.environ.get("NS_NATIVE_LIBRARY")
+    if env_library is not None:
+        raise RuntimeError(
+            f"Cannot resolve NS_NATIVE_LIBRARY={env_library!r}. "
+            "Set it to an existing library file or a name accepted by the system loader."
+        )
     searched = ", ".join(str(d) for d in library_dirs(_STACK_PACKAGE, _STACK_ANCHOR))
     raise RuntimeError(
         f"XGrammar DLM native stack library not found (searched: {searched}). {_BUILD_HINT}"
@@ -146,12 +105,14 @@ def require_stack_library():
 
 
 def has_native_extensions():
-    """Return True only when both DLM native libraries resolve to loadable targets."""
+    """Return True only when both DLM native libraries resolve to loadable files."""
     return find_parameters_library() is not None and find_stack_library() is not None
 
 
 def is_dlm_distribution_installed():
-    """Return True when the installed xgrammar distribution recorded DLM files (DLM=ON build)."""
+    """Check whether the wheel or editable build recorded a DLM installation."""
+    if (_DLM_ROOT / "_editable_dlm_build.txt").is_file():
+        return True
     try:
         dist = distribution("xgrammar")
     except PackageNotFoundError:

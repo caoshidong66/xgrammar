@@ -1,5 +1,10 @@
 get_target_property(XGRAMMAR_SOURCE_DIR xgrammar SOURCE_DIR)
 set(DLM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/_native")
+if(SKBUILD_STATE STREQUAL "editable")
+  # An editable wheel's RECORD may list only its import hook, even when DLM was requested.
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_editable_dlm_build.txt" "XGRAMMAR_BUILD_DLM=ON\n")
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_editable_dlm_build.txt" DESTINATION dlm)
+endif()
 # This subdirectory is only entered for an enabled DLM build. Install the runtime sources (including
 # nvcc inputs) beside the matching shared libraries.
 install(

@@ -1,39 +1,53 @@
 """Cross-platform tests verifying AR isolation and lazy loading for xgrammar.dlm."""
 
+import csv
 import os
+import shutil
 import subprocess
 import sys
-from importlib.util import find_spec
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
-if find_spec("xgrammar.dlm") is None:
-    if os.environ.get("XGRAMMAR_BUILD_DLM", "").strip().upper() in ("1", "ON", "TRUE", "YES"):
-        pytest.fail("XGRAMMAR_BUILD_DLM is enabled, but xgrammar.dlm was not installed")
-    pytest.skip("xgrammar was built without DLM", allow_module_level=True)
 
-from xgrammar.dlm._native_library import (
-    find_parameters_library,
-    find_stack_library,
-    has_native_extensions,
-    is_dlm_distribution_installed,
-    require_parameters_library,
-    require_stack_library,
-)
-from xgrammar.dlm.window_backends import resolve
+def _dlm_build_requested():
+    return os.environ.get("XGRAMMAR_BUILD_DLM", "").strip().upper() in ("1", "ON", "TRUE", "YES")
+
+
+try:
+    from xgrammar.dlm._native_library import (
+        find_parameters_library,
+        find_stack_library,
+        has_native_extensions,
+        is_dlm_distribution_installed,
+        require_parameters_library,
+        require_stack_library,
+    )
+    from xgrammar.dlm.window_backends import resolve
+except ModuleNotFoundError as exc:
+    if exc.name != "xgrammar.dlm":
+        raise
+    # Distribution.files can filter out missing files. RECORD preserves the wheel's manifest.
+    try:
+        record = distribution("xgrammar").read_text("RECORD") or ""
+    except PackageNotFoundError:
+        record = ""
+    recorded_dlm = any(
+        row and row[0].replace("\\", "/").startswith("xgrammar/dlm/")
+        for row in csv.reader(record.splitlines())
+    )
+    if _dlm_build_requested() or recorded_dlm:
+        pytest.fail("The build requested or recorded DLM, but xgrammar.dlm is missing")
+    pytest.skip("xgrammar was built without DLM", allow_module_level=True)
 
 
 def _dlm_build_expected():
-    env = os.environ.get("XGRAMMAR_BUILD_DLM", "").strip().upper()
-    if env in ("1", "ON", "TRUE", "YES"):
-        return True
-    if env in ("0", "OFF", "FALSE", "NO"):
-        return False
     return (
-        is_dlm_distribution_installed()
+        _dlm_build_requested()
+        or is_dlm_distribution_installed()
         or find_parameters_library() is not None
         or find_stack_library() is not None
     )
@@ -143,7 +157,8 @@ def test_unbuilt_editable_checkout_resolves_to_none():
 @pytest.mark.thread_unsafe
 def test_dlm_build_expected_never_skips_partial_or_recorded_dlm_install(monkeypatch):
     mod = sys.modules[__name__]
-    monkeypatch.delenv("XGRAMMAR_BUILD_DLM", raising=False)
+    # A config-setting can enable a build even when the environment default was OFF.
+    monkeypatch.setenv("XGRAMMAR_BUILD_DLM", "OFF")
 
     monkeypatch.setattr(mod, "is_dlm_distribution_installed", lambda: True)
     monkeypatch.setattr(mod, "find_parameters_library", lambda: None)
@@ -159,69 +174,62 @@ def test_dlm_build_expected_never_skips_partial_or_recorded_dlm_install(monkeypa
 
 
 @pytest.mark.thread_unsafe
-def test_invalid_ns_native_library_is_rejected_by_resolve_and_loader(monkeypatch, tmp_path):
-    missing = tmp_path / "missing_stack_native.so"
-    monkeypatch.setenv("NS_NATIVE_LIBRARY", str(missing))
+@pytest.mark.parametrize("by_name", [False, True], ids=["file", "loader-name"])
+def test_invalid_ns_native_library_is_rejected_by_resolve_and_loader(
+    monkeypatch, tmp_path, by_name
+):
+    missing = "missing_xgrammar_stack_test.so"
+    if not by_name:
+        missing = str(tmp_path / missing)
+    monkeypatch.setenv("NS_NATIVE_LIBRARY", missing)
     assert find_stack_library() is None
     assert has_native_extensions() is False
     assert resolve("sglang", "llada2_moe") is None
     assert resolve("vllm", "diffusion_gemma") is None
     with pytest.raises(RuntimeError, match="NS_NATIVE_LIBRARY") as exc_info:
         require_stack_library()
-    assert str(missing) in str(exc_info.value)
-
-    monkeypatch.setenv("NS_NATIVE_LIBRARY", "nonexistent_xgr_dlm_soname_1954.so")
-    assert find_stack_library() is None
-    assert resolve("sglang", "llada2_moe") is None
-    with pytest.raises(RuntimeError, match="nonexistent_xgr_dlm_soname_1954.so"):
-        require_stack_library()
+    assert missing in str(exc_info.value)
 
 
+@_requires_dlm_native
 @pytest.mark.thread_unsafe
-def test_relative_and_env_searched_ns_native_library_resolve_to_absolute_paths(
-    monkeypatch, tmp_path
-):
-    import xgrammar.dlm._native_library as nl
-
-    ext_dir = tmp_path / "ext"
-    lib_dir = tmp_path / "libdir"
-    cwd_dir = tmp_path / "workdir"
-    for d in (ext_dir, lib_dir, cwd_dir):
-        d.mkdir()
-    params_file = ext_dir / "_parameters.so"
-    rel_lib = cwd_dir / "librel_stack.so"
-    ld_lib = lib_dir / "libenv_stack.so"
-    for f in (params_file, rel_lib, ld_lib):
-        f.write_bytes(b"stub")
-
-    monkeypatch.setattr(nl, "library_dirs", lambda pkg, _f: (ext_dir,))
-
-    # 1. Explicit relative "./librel_stack.so" must preserve "/" via absolute Path
-    monkeypatch.chdir(cwd_dir)
-    monkeypatch.setenv("NS_NATIVE_LIBRARY", "./librel_stack.so")
-    resolved_rel = find_stack_library()
-    assert isinstance(resolved_rel, Path) and resolved_rel.is_absolute()
-    assert resolved_rel == Path(os.path.abspath(rel_lib))
-    assert require_stack_library() == resolved_rel
-    assert resolve("sglang", "llada2_moe") is not None
-
-    # 2. Bare library name found via LD_LIBRARY_PATH / DYLD_LIBRARY_PATH / PATH
-    search_var = (
-        "PATH"
-        if sys.platform == "win32"
-        else ("DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+@pytest.mark.parametrize(
+    "by_name",
+    [
+        False,
+        pytest.param(
+            True, marks=pytest.mark.skipif(sys.platform != "linux", reason="LD_LIBRARY_PATH")
+        ),
+    ],
+    ids=["relative-path", "loader-name"],
+)
+def test_native_stack_override_loads_in_a_fresh_process(tmp_path, monkeypatch, by_name):
+    monkeypatch.delenv("NS_NATIVE_LIBRARY", raising=False)
+    source = require_stack_library()
+    custom = tmp_path / ("test_override_" + source.name)
+    shutil.copyfile(source, custom)
+    cwd = tmp_path
+    env = dict(os.environ, NS_NATIVE_LIBRARY=os.path.join(os.curdir, custom.name))
+    if by_name:
+        cwd = tmp_path / "working"
+        cwd.mkdir()
+        env["NS_NATIVE_LIBRARY"] = custom.name
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(
+            filter(None, (str(tmp_path), env.get("LD_LIBRARY_PATH")))
+        )
+    code = (
+        "from pathlib import Path\n"
+        "import sys\n"
+        "from xgrammar.dlm.window_backends import resolve\n"
+        "assert resolve('vllm', 'diffusion_gemma') is not None\n"
+        "from xgrammar.dlm._impl.stack_compiler.native_v3 import _bindings\n"
+        "assert Path(_bindings.library._name).name == sys.argv[1]\n"
     )
-    monkeypatch.setenv(search_var, str(lib_dir))
-    monkeypatch.setenv("NS_NATIVE_LIBRARY", "libenv_stack.so")
-    resolved_ld = find_stack_library()
-    assert isinstance(resolved_ld, Path) and resolved_ld.is_absolute()
-    assert resolved_ld == Path(os.path.abspath(ld_lib))
-    assert require_stack_library() == resolved_ld
-    assert resolve("sglang", "llada2_moe") is not None
+    subprocess.run([sys.executable, "-c", code, custom.name], cwd=cwd, env=env, check=True)
 
 
 @pytest.mark.thread_unsafe
-def test_stack_library_prefers_modern_binary_over_stale_legacy_and_falls_back(
+def test_legacy_libstack_native_in_installed_dir_is_shared_by_probe_and_loader(
     monkeypatch, tmp_path
 ):
     import xgrammar.dlm._native_library as nl
@@ -234,12 +242,9 @@ def test_stack_library_prefers_modern_binary_over_stale_legacy_and_falls_back(
     for d in (local_ext, local_stack, installed_ext, installed_stack):
         d.mkdir(parents=True)
     params_file = installed_ext / "_parameters.so"
-    stale_local_legacy = local_stack / "libstack_native.so"
-    modern_installed = installed_stack / "_stack_native.so"
-    installed_legacy = installed_stack / "libstack_native.so"
+    legacy_stack_file = installed_stack / "libstack_native.so"
     params_file.write_bytes(b"stub")
-    stale_local_legacy.write_bytes(b"stale")
-    modern_installed.write_bytes(b"modern")
+    legacy_stack_file.write_bytes(b"stub")
 
     def fake_library_dirs(package, _module_file):
         if package == "xgrammar.dlm.xgrammar_ext":
@@ -247,23 +252,17 @@ def test_stack_library_prefers_modern_binary_over_stale_legacy_and_falls_back(
         return (local_stack, installed_stack)
 
     monkeypatch.setattr(nl, "library_dirs", fake_library_dirs)
-
-    # Installed modern _stack_native.so must beat stale source-tree libstack_native.so
-    assert find_parameters_library() == Path(os.path.abspath(params_file))
-    assert require_parameters_library() == Path(os.path.abspath(params_file))
-    assert find_stack_library() == Path(os.path.abspath(modern_installed))
-    assert require_stack_library() == Path(os.path.abspath(modern_installed))
+    assert find_parameters_library() == params_file
+    assert require_parameters_library() == params_file
+    assert find_stack_library() == legacy_stack_file
+    assert require_stack_library() == legacy_stack_file
     assert has_native_extensions() is True
     assert resolve("sglang", "llada2_moe") is not None
 
-    # When no modern _stack_native* exists anywhere, fallback finds installed libstack_native.so
-    modern_installed.unlink()
-    stale_local_legacy.unlink()
-    installed_legacy.write_bytes(b"legacy")
-    assert find_stack_library() == Path(os.path.abspath(installed_legacy))
-    assert require_stack_library() == Path(os.path.abspath(installed_legacy))
-    assert has_native_extensions() is True
-    assert resolve("sglang", "llada2_moe") is not None
+    (local_stack / "libstack_native.so").write_bytes(b"stale")
+    packaged = installed_stack / "_stack_native.so"
+    packaged.write_bytes(b"current")
+    assert find_stack_library() == require_stack_library() == packaged
 
 
 def test_ar_import_and_unsupported_lookup_keep_the_runtime_lazy():
