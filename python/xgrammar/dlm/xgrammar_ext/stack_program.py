@@ -5,21 +5,12 @@ from functools import lru_cache
 from struct import iter_unpack
 
 from .._impl.dconstrain._core.grammars.json.actions import ChoiceOp, ChoiceSpec
-from .._native_library import library_dirs
+from .._native_library import require_parameters_library
 
 
 @lru_cache(maxsize=1)
 def _module():
-    for directory in library_dirs(__package__, __file__):
-        lib_path = directory / "_parameters.so"
-        if lib_path.exists():
-            break
-    else:
-        raise RuntimeError(
-            f"XGrammar DLM native extension not found at {lib_path}. "
-            "Build xgrammar from source with -Ccmake.define.XGRAMMAR_BUILD_DLM=ON "
-            "(or XGRAMMAR_BUILD_DLM=1)."
-        )
+    lib_path = require_parameters_library()
     import tvm_ffi
 
     return tvm_ffi.load_module(str(lib_path))

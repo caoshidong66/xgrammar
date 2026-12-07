@@ -1,27 +1,16 @@
 """Load and bind the DLM stack library on its first native operation."""
 
 import ctypes as C
-import os
-from pathlib import Path
 
-from ...._native_library import library_dirs
+from ...._native_library import require_stack_library
 
-_native_dir = Path(__file__).parent
-_installed = (
-    binary
-    for directory in library_dirs(__package__, __file__)
-    for pattern in ("_stack_native*.so", "_stack_native*.pyd")
-    for binary in sorted(directory.glob(pattern))
-)
-_env_library = os.environ.get("NS_NATIVE_LIBRARY")
-_default_library = next(_installed, _native_dir / "libstack_native.so")
-if _env_library is None and not _default_library.exists():
+_library_path = require_stack_library()
+try:
+    library = C.CDLL(str(_library_path))
+except OSError as exc:
     raise RuntimeError(
-        f"XGrammar DLM native stack library not found at {_default_library}. "
-        "Build xgrammar from source with -Ccmake.define.XGRAMMAR_BUILD_DLM=ON "
-        "(or XGRAMMAR_BUILD_DLM=1)."
-    )
-library = C.CDLL(_env_library if _env_library is not None else str(_default_library))
+        f"Failed to load XGrammar DLM native stack library at {_library_path}: {exc}"
+    ) from exc
 P, U, Z = C.c_void_p, C.c_uint32, C.c_size_t
 SIGNATURES = {
     "ns_error": (C.c_char_p, []),

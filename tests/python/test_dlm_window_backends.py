@@ -1,5 +1,6 @@
 """Cross-platform tests verifying AR isolation and lazy loading for xgrammar.dlm."""
 
+import os
 import subprocess
 import sys
 from importlib.util import find_spec
@@ -10,14 +11,37 @@ from unittest.mock import Mock, patch
 import pytest
 
 if find_spec("xgrammar.dlm") is None:
+    if os.environ.get("XGRAMMAR_BUILD_DLM", "").strip().upper() in ("1", "ON", "TRUE", "YES"):
+        pytest.fail("XGRAMMAR_BUILD_DLM is enabled, but xgrammar.dlm was not installed")
     pytest.skip("xgrammar was built without DLM", allow_module_level=True)
 
-from xgrammar.dlm._native_library import has_native_extensions, library_dirs
+from xgrammar.dlm._native_library import (
+    find_parameters_library,
+    find_stack_library,
+    has_native_extensions,
+    is_dlm_distribution_installed,
+    require_parameters_library,
+    require_stack_library,
+)
 from xgrammar.dlm.window_backends import resolve
 
+
+def _dlm_build_expected():
+    env = os.environ.get("XGRAMMAR_BUILD_DLM", "").strip().upper()
+    if env in ("1", "ON", "TRUE", "YES"):
+        return True
+    if env in ("0", "OFF", "FALSE", "NO"):
+        return False
+    return (
+        is_dlm_distribution_installed()
+        or find_parameters_library() is not None
+        or find_stack_library() is not None
+    )
+
+
 _requires_dlm_native = pytest.mark.skipif(
-    not has_native_extensions(),
-    reason="xgrammar editable checkout was built without XGRAMMAR_BUILD_DLM=ON",
+    not _dlm_build_expected(),
+    reason="xgrammar editable checkout was built with XGRAMMAR_BUILD_DLM=OFF",
 )
 
 
@@ -104,6 +128,7 @@ def test_vllm_window_sampler_contract(observed):
 )
 def test_window_backends_resolve_supported_models(engine, model_type, entry_point):
     provider = resolve(engine, model_type)
+    assert provider is not None
     assert provider.__name__ == f"xgrammar.dlm.adapters.{engine}.window"
     assert callable(getattr(provider, entry_point))
 
@@ -113,6 +138,69 @@ def test_unbuilt_editable_checkout_resolves_to_none():
     with patch("xgrammar.dlm._native_library.has_native_extensions", return_value=False):
         assert resolve("sglang", "llada2_moe") is None
         assert resolve("vllm", "diffusion_gemma") is None
+
+
+@pytest.mark.thread_unsafe
+def test_dlm_build_expected_never_skips_partial_or_recorded_dlm_install(monkeypatch):
+    mod = sys.modules[__name__]
+    monkeypatch.delenv("XGRAMMAR_BUILD_DLM", raising=False)
+
+    monkeypatch.setattr(mod, "is_dlm_distribution_installed", lambda: True)
+    monkeypatch.setattr(mod, "find_parameters_library", lambda: None)
+    monkeypatch.setattr(mod, "find_stack_library", lambda: None)
+    assert _dlm_build_expected() is True
+
+    monkeypatch.setattr(mod, "is_dlm_distribution_installed", lambda: False)
+    monkeypatch.setattr(mod, "find_parameters_library", lambda: Path("/tmp/_parameters.so"))
+    assert _dlm_build_expected() is True
+
+    monkeypatch.setattr(mod, "find_parameters_library", lambda: None)
+    assert _dlm_build_expected() is False
+
+
+@pytest.mark.thread_unsafe
+def test_invalid_ns_native_library_is_rejected_by_resolve_and_loader(monkeypatch, tmp_path):
+    missing = tmp_path / "missing_stack_native.so"
+    monkeypatch.setenv("NS_NATIVE_LIBRARY", str(missing))
+    assert find_stack_library() is None
+    assert has_native_extensions() is False
+    assert resolve("sglang", "llada2_moe") is None
+    assert resolve("vllm", "diffusion_gemma") is None
+    with pytest.raises(RuntimeError, match="NS_NATIVE_LIBRARY") as exc_info:
+        require_stack_library()
+    assert str(missing) in str(exc_info.value)
+
+
+@pytest.mark.thread_unsafe
+def test_legacy_libstack_native_in_installed_dir_is_shared_by_probe_and_loader(
+    monkeypatch, tmp_path
+):
+    import xgrammar.dlm._native_library as nl
+
+    monkeypatch.delenv("NS_NATIVE_LIBRARY", raising=False)
+    local_ext = tmp_path / "src" / "xgrammar_ext"
+    local_stack = tmp_path / "src" / "native_v3"
+    installed_ext = tmp_path / "platlib" / "xgrammar_ext"
+    installed_stack = tmp_path / "platlib" / "native_v3"
+    for d in (local_ext, local_stack, installed_ext, installed_stack):
+        d.mkdir(parents=True)
+    params_file = installed_ext / "_parameters.so"
+    legacy_stack_file = installed_stack / "libstack_native.so"
+    params_file.write_bytes(b"stub")
+    legacy_stack_file.write_bytes(b"stub")
+
+    def fake_library_dirs(package, _module_file):
+        if package == "xgrammar.dlm.xgrammar_ext":
+            return (local_ext, installed_ext)
+        return (local_stack, installed_stack)
+
+    monkeypatch.setattr(nl, "library_dirs", fake_library_dirs)
+    assert find_parameters_library() == params_file
+    assert require_parameters_library() == params_file
+    assert find_stack_library() == legacy_stack_file
+    assert require_stack_library() == legacy_stack_file
+    assert has_native_extensions() is True
+    assert resolve("sglang", "llada2_moe") is not None
 
 
 def test_ar_import_and_unsupported_lookup_keep_the_runtime_lazy():
@@ -154,7 +242,7 @@ def test_missing_parameters_native_extension_reports_build_hint():
 
     stack_program._module.cache_clear()
     try:
-        with patch.object(Path, "exists", return_value=False):
+        with patch.object(Path, "is_file", return_value=False):
             with pytest.raises(RuntimeError, match="XGRAMMAR_BUILD_DLM=1"):
                 stack_program._module()
     finally:
@@ -165,10 +253,8 @@ def test_missing_parameters_native_extension_reports_build_hint():
 def test_dlm_native_extensions_smoke_when_built():
     from xgrammar.dlm.xgrammar_ext import stack_program
 
-    assert any(
-        (d / "_parameters.so").is_file()
-        for d in library_dirs(stack_program.__package__, stack_program.__file__)
-    )
+    assert find_parameters_library() is not None
+    assert find_stack_library() is not None
 
     mod = stack_program._module()
     schema = '{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"]}'
