@@ -12,7 +12,13 @@ import pytest
 if find_spec("xgrammar.dlm") is None:
     pytest.skip("xgrammar was built without DLM", allow_module_level=True)
 
+from xgrammar.dlm._native_library import has_native_extensions, library_dirs
 from xgrammar.dlm.window_backends import resolve
+
+_requires_dlm_native = pytest.mark.skipif(
+    not has_native_extensions(),
+    reason="xgrammar editable checkout was built without XGRAMMAR_BUILD_DLM=ON",
+)
 
 
 def test_window_backends_resolve_returns_none_for_ar_models():
@@ -88,6 +94,7 @@ def test_vllm_window_sampler_contract(observed):
         assert plan.finish.call_args.args[4] is canvas
 
 
+@_requires_dlm_native
 @pytest.mark.parametrize(
     ("engine", "model_type", "entry_point"),
     [
@@ -99,6 +106,13 @@ def test_window_backends_resolve_supported_models(engine, model_type, entry_poin
     provider = resolve(engine, model_type)
     assert provider.__name__ == f"xgrammar.dlm.adapters.{engine}.window"
     assert callable(getattr(provider, entry_point))
+
+
+@pytest.mark.thread_unsafe
+def test_unbuilt_editable_checkout_resolves_to_none():
+    with patch("xgrammar.dlm._native_library.has_native_extensions", return_value=False):
+        assert resolve("sglang", "llada2_moe") is None
+        assert resolve("vllm", "diffusion_gemma") is None
 
 
 def test_ar_import_and_unsupported_lookup_keep_the_runtime_lazy():
@@ -147,11 +161,14 @@ def test_missing_parameters_native_extension_reports_build_hint():
         stack_program._module.cache_clear()
 
 
+@_requires_dlm_native
 def test_dlm_native_extensions_smoke_when_built():
     from xgrammar.dlm.xgrammar_ext import stack_program
 
-    params_lib = Path(stack_program.__file__).with_name("_parameters.so")
-    assert params_lib.is_file()
+    assert any(
+        (d / "_parameters.so").is_file()
+        for d in library_dirs(stack_program.__package__, stack_program.__file__)
+    )
 
     mod = stack_program._module()
     schema = '{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"]}'
@@ -195,6 +212,7 @@ def test_headless_prewarm_requires_a_target(monkeypatch):
         _cuda_build._cache_key()
 
 
+@_requires_dlm_native
 def test_schema_and_ebnf_cross_the_native_boundary_in_both_directions():
     import torch
 

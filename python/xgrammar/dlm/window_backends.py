@@ -15,6 +15,10 @@ def resolve(engine, model_type):
     name = _WINDOW_BACKENDS.get((engine, model_type))
     if name is None:
         return None
+    from ._native_library import has_native_extensions
+
+    if not has_native_extensions():
+        return None
     try:
         return import_module(name)
     except ModuleNotFoundError as exc:

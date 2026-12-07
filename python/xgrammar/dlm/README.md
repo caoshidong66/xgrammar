@@ -24,7 +24,9 @@
 # Recommended: pass the CMake option via pip config-settings (works for wheel, install, and editable -e)
 python -m pip install --no-build-isolation -Ccmake.define.XGRAMMAR_BUILD_DLM=ON .
 
-# Editable development install (native libraries are discovered via importlib.metadata)
+# Editable development install (native libraries are discovered via importlib.metadata;
+# note that plain `pip install -e .` without XGRAMMAR_BUILD_DLM=ON exposes the Python tree
+# without building native extensions, so `window_backends.resolve` returns None until built)
 python -m pip install --no-build-isolation -Ccmake.define.XGRAMMAR_BUILD_DLM=ON -e .
 
 # Or via environment variable
@@ -65,7 +67,7 @@ try:
     grammar = compiler.compile_json_schema(schema)  # or compiler.compile_grammar(ebnf_grammar)
     decoder = grammar.new_decoder(stop_at_eos=True)
     try:
-        decoder.prepare_block(width=32, require_complete=False)
+        decoder.prepare_block(horizon=32, require_complete=False)
         # Option A: solve an entire block from token scores [width, vocab_size]
         tokens = decoder.solve(scores)
         decoder.commit(tokens.tolist())
