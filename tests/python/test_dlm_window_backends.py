@@ -188,7 +188,7 @@ def test_invalid_ns_native_library_is_rejected_by_resolve_and_loader(
     assert resolve("vllm", "diffusion_gemma") is None
     with pytest.raises(RuntimeError, match="NS_NATIVE_LIBRARY") as exc_info:
         require_stack_library()
-    assert missing in str(exc_info.value)
+    assert repr(missing) in str(exc_info.value)
 
 
 @_requires_dlm_native
