@@ -29,8 +29,10 @@ python -m pip install --no-build-isolation -Ccmake.define.XGRAMMAR_BUILD_DLM=ON 
 # without building native extensions, so `window_backends.resolve` returns None until built)
 python -m pip install --no-build-isolation -Ccmake.define.XGRAMMAR_BUILD_DLM=ON -e .
 
-# Or via environment variable
+# Or via environment variable (also set XGRAMMAR_BUILD_DLM=ON in CI test jobs
+# to guarantee pytest fails rather than skips if a DLM=ON editable build omits binaries)
 XGRAMMAR_BUILD_DLM=1 python -m pip install --no-build-isolation .
+XGRAMMAR_BUILD_DLM=1 pytest tests/python/test_dlm_window_backends.py
 ```
 
 ### Prewarming CUDA Kernels for Production Containers

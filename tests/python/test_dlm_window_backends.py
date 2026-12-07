@@ -170,9 +170,58 @@ def test_invalid_ns_native_library_is_rejected_by_resolve_and_loader(monkeypatch
         require_stack_library()
     assert str(missing) in str(exc_info.value)
 
+    monkeypatch.setenv("NS_NATIVE_LIBRARY", "nonexistent_xgr_dlm_soname_1954.so")
+    assert find_stack_library() is None
+    assert resolve("sglang", "llada2_moe") is None
+    with pytest.raises(RuntimeError, match="nonexistent_xgr_dlm_soname_1954.so"):
+        require_stack_library()
+
 
 @pytest.mark.thread_unsafe
-def test_legacy_libstack_native_in_installed_dir_is_shared_by_probe_and_loader(
+def test_relative_and_env_searched_ns_native_library_resolve_to_absolute_paths(
+    monkeypatch, tmp_path
+):
+    import xgrammar.dlm._native_library as nl
+
+    ext_dir = tmp_path / "ext"
+    lib_dir = tmp_path / "libdir"
+    cwd_dir = tmp_path / "workdir"
+    for d in (ext_dir, lib_dir, cwd_dir):
+        d.mkdir()
+    params_file = ext_dir / "_parameters.so"
+    rel_lib = cwd_dir / "librel_stack.so"
+    ld_lib = lib_dir / "libenv_stack.so"
+    for f in (params_file, rel_lib, ld_lib):
+        f.write_bytes(b"stub")
+
+    monkeypatch.setattr(nl, "library_dirs", lambda pkg, _f: (ext_dir,))
+
+    # 1. Explicit relative "./librel_stack.so" must preserve "/" via absolute Path
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setenv("NS_NATIVE_LIBRARY", "./librel_stack.so")
+    resolved_rel = find_stack_library()
+    assert isinstance(resolved_rel, Path) and resolved_rel.is_absolute()
+    assert resolved_rel == Path(os.path.abspath(rel_lib))
+    assert require_stack_library() == resolved_rel
+    assert resolve("sglang", "llada2_moe") is not None
+
+    # 2. Bare library name found via LD_LIBRARY_PATH / DYLD_LIBRARY_PATH / PATH
+    search_var = (
+        "PATH"
+        if sys.platform == "win32"
+        else ("DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+    )
+    monkeypatch.setenv(search_var, str(lib_dir))
+    monkeypatch.setenv("NS_NATIVE_LIBRARY", "libenv_stack.so")
+    resolved_ld = find_stack_library()
+    assert isinstance(resolved_ld, Path) and resolved_ld.is_absolute()
+    assert resolved_ld == Path(os.path.abspath(ld_lib))
+    assert require_stack_library() == resolved_ld
+    assert resolve("sglang", "llada2_moe") is not None
+
+
+@pytest.mark.thread_unsafe
+def test_stack_library_prefers_modern_binary_over_stale_legacy_and_falls_back(
     monkeypatch, tmp_path
 ):
     import xgrammar.dlm._native_library as nl
@@ -185,9 +234,12 @@ def test_legacy_libstack_native_in_installed_dir_is_shared_by_probe_and_loader(
     for d in (local_ext, local_stack, installed_ext, installed_stack):
         d.mkdir(parents=True)
     params_file = installed_ext / "_parameters.so"
-    legacy_stack_file = installed_stack / "libstack_native.so"
+    stale_local_legacy = local_stack / "libstack_native.so"
+    modern_installed = installed_stack / "_stack_native.so"
+    installed_legacy = installed_stack / "libstack_native.so"
     params_file.write_bytes(b"stub")
-    legacy_stack_file.write_bytes(b"stub")
+    stale_local_legacy.write_bytes(b"stale")
+    modern_installed.write_bytes(b"modern")
 
     def fake_library_dirs(package, _module_file):
         if package == "xgrammar.dlm.xgrammar_ext":
@@ -195,10 +247,21 @@ def test_legacy_libstack_native_in_installed_dir_is_shared_by_probe_and_loader(
         return (local_stack, installed_stack)
 
     monkeypatch.setattr(nl, "library_dirs", fake_library_dirs)
-    assert find_parameters_library() == params_file
-    assert require_parameters_library() == params_file
-    assert find_stack_library() == legacy_stack_file
-    assert require_stack_library() == legacy_stack_file
+
+    # Installed modern _stack_native.so must beat stale source-tree libstack_native.so
+    assert find_parameters_library() == Path(os.path.abspath(params_file))
+    assert require_parameters_library() == Path(os.path.abspath(params_file))
+    assert find_stack_library() == Path(os.path.abspath(modern_installed))
+    assert require_stack_library() == Path(os.path.abspath(modern_installed))
+    assert has_native_extensions() is True
+    assert resolve("sglang", "llada2_moe") is not None
+
+    # When no modern _stack_native* exists anywhere, fallback finds installed libstack_native.so
+    modern_installed.unlink()
+    stale_local_legacy.unlink()
+    installed_legacy.write_bytes(b"legacy")
+    assert find_stack_library() == Path(os.path.abspath(installed_legacy))
+    assert require_stack_library() == Path(os.path.abspath(installed_legacy))
     assert has_native_extensions() is True
     assert resolve("sglang", "llada2_moe") is not None
 
