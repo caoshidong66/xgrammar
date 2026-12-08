@@ -71,7 +71,7 @@ cmake.version = "CMakeLists.txt"
 cmake.args = []
 # Reset the option even when a wheel build reuses a previous CMake cache.
 # An explicit -Ccmake.define.XGRAMMAR_BUILD_DLM takes precedence.
-cmake.define.XGRAMMAR_BUILD_DLM = { env = "XGRAMMAR_BUILD_DLM", default = "OFF" }
+cmake.define.XGRAMMAR_BUILD_DLM = { env = "XGRAMMAR_BUILD_DLM", default = "ON" }
 # Use Release for wheels: debug info would multiply the binary size by >10x, and no error
 # reporting path needs it. Error messages carry file:line via __FILE__/__LINE__ macros,
 # which are preserved in any build type.

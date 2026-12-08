@@ -32,6 +32,8 @@ jobs:
     needs: [pre_check]
     name: Run unit tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      XGRAMMAR_BUILD_DLM: 'ON'
     strategy:
       fail-fast: false
       matrix:
