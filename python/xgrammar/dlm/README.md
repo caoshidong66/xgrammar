@@ -1,12 +1,12 @@
-# `xgrammar.dlm` — Windowed Constrained Decoding for Diffusion LLMs
+# Windowed Constrained Decoding for Diffusion LLMs
 
-`xgrammar.dlm` is an **opt-in** subpackage that brings exact grammar-constrained decoding (JSON Schema, tool calls, and EBNF) to block- and canvas-based diffusion language models (dLLMs), where multiple positions in a token window are denoised, edited (insert/delete/split), or renoised jointly rather than emitted left-to-right one token at a time.
+This directory implements an **opt-in** module that brings exact grammar-constrained decoding (JSON Schema, tool calls, and EBNF) to block- and canvas-based diffusion language models (dLLMs), where multiple positions in a token window are denoised, edited (insert/delete/split), or renoised jointly rather than emitted left-to-right one token at a time.
 
 ---
 
 ## 1. Packaging & Zero-Impact AR Isolation
 
-`xgrammar.dlm` is strictly opt-in so standard autoregressive (AR) installations pay **zero build, wheel-size, or runtime cost**:
+This module is strictly opt-in so standard autoregressive (AR) installations pay **zero build, wheel-size, or runtime cost**:
 
 | Build / Install Mode | `XGRAMMAR_BUILD_DLM` | Behavior |
 |---|---|---|
@@ -55,7 +55,7 @@ export XGRAMMAR_DLM_CACHE_DIR=/opt/xgrammar-dlm-cache
 
 ## 3. Direct Python API
 
-Custom diffusion samplers and research hosts can drive `xgrammar.dlm` directly without engine adapters:
+Custom diffusion samplers and research hosts can use the Python API directly without engine adapters:
 
 ```python
 import torch
@@ -94,7 +94,7 @@ from xgrammar.dlm.window_backends import resolve
 provider = resolve(engine, model_type)  # Returns adapter module, or None if unsupported
 ```
 
-Why keep the window adapters in `xgrammar.dlm` while keeping engine hooks minimal?
+Why keep the window adapters alongside the decoder while keeping engine hooks minimal?
 Diffusion window projection—certifying native insert/delete shifts, reusing conditional CUDA graphs across denoising steps, and coordinating speculative block commits—is tightly coupled to `BlockDecoder` state and device buffers, whereas inference engines frequently evolve internal scheduler classes. Exposing narrow step/block hooks in the engines and resolving the provider through `xgrammar.dlm.window_backends.resolve` minimizes engine-side surface area while keeping AR and unconstrained dLLM paths completely decoupled.
 
 If an engine runs on a default XGrammar wheel built without DLM (`ModuleNotFoundError` for `xgrammar.dlm`), unconstrained diffusion requests continue normally and constrained requests report the exact `-Ccmake.define.XGRAMMAR_BUILD_DLM=ON` build command.
@@ -150,7 +150,7 @@ If an engine runs on a default XGrammar wheel built without DLM (`ModuleNotFound
 
 ## 5. Contributors & Citation
 
-`xgrammar.dlm` is jointly developed by:
+This module is jointly developed by:
 
 - **LLaDA Infra Team**: [Shidong Cao](https://shidongcao.com/), [Yuchen Tian](https://scholar.google.com/citations?user=yfcxbMcAAAAJ), [Kun Chen](https://scholar.google.com/citations?user=K3qrRIgAAAAJ), [Lun Du](https://scholar.google.com/citations?user=3XUANDAAAAAJ), and [Da Zheng](https://zheng-da.github.io/)
 - **XGrammar Team**: [Yixin Dong](https://scholar.google.com/citations?user=GcJAM44AAAAJ)
@@ -158,7 +158,7 @@ If an engine runs on a default XGrammar wheel built without DLM (`ModuleNotFound
 
 ### Citation
 
-The context-parameterized transition compilation and window automaton algorithm in `xgrammar.dlm` is based on **DConstrain** ([arXiv:2610.30920](https://arxiv.org/abs/2610.30920)):
+The context-parameterized transition compilation and window automaton algorithm implemented here is based on **DConstrain** ([arXiv:2610.30920](https://arxiv.org/abs/2610.30920)):
 
 ```bibtex
 @misc{cao2026dconstraincompilingcontextparameterizedtransitions,

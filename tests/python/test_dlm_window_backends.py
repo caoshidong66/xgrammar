@@ -1,4 +1,4 @@
-"""Cross-platform tests verifying AR isolation and lazy loading for xgrammar.dlm."""
+"""Cross-platform tests verifying AR isolation and lazy loading for the opt-in DLM module."""
 
 import csv
 import os
