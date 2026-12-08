@@ -145,3 +145,29 @@ If an engine runs on a default XGrammar wheel built without DLM (`ModuleNotFound
    - `window.before_prepare_inputs()` runs in `apply_staged_writes()`.
    - `plan = window.plan(slots, input_batch, wants_logprobs)` prepares the active tile before top-k/top-p mutation.
    - `window.publish(plan, grammar_logits, temp, proposed, (noise, accepted), ...)` projects constrained updates using the host's sampled tokens, random renoise draw, and entropy-bound acceptance mask, while keeping reported top-k/wide logprobs aligned with `states.argmax_canvas`.
+
+---
+
+## 5. Contributors & Citation
+
+`xgrammar.dlm` is jointly developed by:
+
+- **LLaDA Infra Team**: [Shidong Cao](https://shidongcao.com/), [Yuchen Tian](https://scholar.google.com/citations?user=yfcxbMcAAAAJ), [Kun Chen](https://scholar.google.com/citations?user=K3qrRIgAAAAJ), [Lun Du](https://scholar.google.com/citations?user=3XUANDAAAAAJ), and [Da Zheng](https://zheng-da.github.io/)
+- **XGrammar Team**: [Yixin Dong](https://scholar.google.com/citations?user=GcJAM44AAAAJ)
+- **Princeton University**: [Wenhao Chai](https://wenhaochai.com/)
+
+### Citation
+
+The context-parameterized transition compilation and window automaton algorithm in `xgrammar.dlm` is based on **DConstrain** ([arXiv:2610.30920](https://arxiv.org/abs/2610.30920)):
+
+```bibtex
+@misc{cao2026dconstraincompilingcontextparameterizedtransitions,
+      title={DConstrain: Compiling Context-Parameterized Transitions for Diffusion Language Model Constrained Decoding},
+      author={Shidong Cao and Jing Ma and Wenhao Chai and Yuchen Tian and Lun Du and Da Zheng},
+      year={2026},
+      eprint={2610.30920},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2610.30920},
+}
+```
