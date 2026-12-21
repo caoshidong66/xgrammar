@@ -1,9 +1,11 @@
+name: XGrammar unit tests (DLM off and on)
 on:
   workflow_dispatch:
-  pull_request:
   push:
     branches:
-      - main
+      - test/dlm-refactor-ci-20261222
+permissions:
+  contents: read
 
 concurrency:
   group: unit-test-${{ github.ref }}
@@ -30,19 +32,25 @@ jobs:
 
   run_unit_test:
     needs: [pre_check]
-    name: Run unit tests on ${{ matrix.os }}
+    name: DLM ${{ matrix.dlm }} / ${{ matrix.os }} / Py${{ matrix.python }}
+    env:
+      XGRAMMAR_BUILD_DLM: ${{ matrix.dlm }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        dlm: ['OFF', 'ON']
         # setup-python provides Python 3.8 and 3.9 on Ubuntu 24.04 x64.
         os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15, macos-15-intel]
         python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.14t']
         include:
           # Native Windows ARM64 PyTorch wheels are available for Python 3.11-3.13.
-          - {os: windows-11-vs2026-arm, python: '3.11'}
-          - {os: windows-11-vs2026-arm, python: '3.12'}
-          - {os: windows-11-vs2026-arm, python: '3.13'}
+          - {os: windows-11-vs2026-arm, python: '3.11', dlm: 'OFF'}
+          - {os: windows-11-vs2026-arm, python: '3.11', dlm: 'ON'}
+          - {os: windows-11-vs2026-arm, python: '3.12', dlm: 'OFF'}
+          - {os: windows-11-vs2026-arm, python: '3.12', dlm: 'ON'}
+          - {os: windows-11-vs2026-arm, python: '3.13', dlm: 'OFF'}
+          - {os: windows-11-vs2026-arm, python: '3.13', dlm: 'ON'}
         exclude:
           - os: macos-15
             python: '3.14t'
@@ -103,6 +111,15 @@ jobs:
           python -m pip install --upgrade pip
           # CMake >= 4.2 fixes FindPython ABI checks for free-threaded Python.
           pip install -v ".[test]" ${{ matrix.python == '3.14t' && '-C "cmake.version=>=4.2"' || '' }}
+
+      - name: Verify the installed build mode
+        run: |
+          python -c "import os, importlib.util; assert (importlib.util.find_spec('xgrammar.dlm') is not None) == (os.environ['XGRAMMAR_BUILD_DLM'] == 'ON')"
+
+      - name: Verify native DLM extensions
+        if: matrix.dlm == 'ON'
+        run: |
+          python -c "from xgrammar.dlm._native_library import has_native_extensions; assert has_native_extensions()"
 
       # Test with MLX (which is optional) under macOS arm64
       - name: Install MLX

@@ -1,0 +1,49 @@
+name: DLM CPU tests
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/dlm-refactor-ci-20261222
+permissions:
+  contents: read
+concurrency:
+  group: dlm-cpu-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dlm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.8', '3.11', '3.14t']
+    env:
+      XGRAMMAR_BUILD_DLM: '1'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the opt-in wheel and verify both extensions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install pytest . ${{ matrix.python == '3.14t' && '-C "cmake.version=>=4.2"' || '' }}
+          python -c 'from xgrammar.dlm._native_library import has_native_extensions as ok; assert ok()'
+      - name: Run DLM tests offline
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: python -m pytest -q -o addopts= tests/python/test_dlm_*.py
+      - name: Check concurrent compilation without the GIL
+        if: matrix.python == '3.14t'
+        env:
+          HF_HUB_OFFLINE: '1'
+          PYTHON_GIL: '0'
+        run: |
+          python -m pip install pytest-run-parallel
+          python -m pytest -q -o addopts= tests/python/test_dlm_*.py --parallel-threads=8
